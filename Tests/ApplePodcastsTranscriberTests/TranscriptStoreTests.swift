@@ -46,3 +46,21 @@ final class TranscriptStoreTests: XCTestCase {
         return url
     }
 }
+
+final class TranscriptStoreLengthTests: XCTestCase {
+    func testTruncatesLongTitlesToFitFilenameLimit() {
+        let title = "20VC: Why OpenAI May Not Survive | Why No Good Engineer Wants to Work at Meta | The Elon Musk No One Gets to See | Bull Case & Bear Case for Data Centres in Space | Tesla Underpriced or Waymo Over-Priced with Steve Jurvetson"
+        let name = TranscriptStore.safeFilename(for: title, date: "2026-12-07")
+
+        XCTAssertLessThanOrEqual(name.utf8.count, TranscriptStore.maxFilenameBytes)
+        XCTAssertTrue(name.hasPrefix("2026-12-07 - 20VC- Why OpenAI May Not Survive - "), name)
+        XCTAssertTrue(name.hasSuffix("….txt"), name)
+    }
+
+    func testTruncatesMultibyteTitlesOnCharacterBoundaries() {
+        let name = TranscriptStore.safeFilename(for: String(repeating: "聯發科", count: 40), date: nil)
+
+        XCTAssertLessThanOrEqual(name.utf8.count, TranscriptStore.maxFilenameBytes)
+        XCTAssertTrue(name.hasSuffix("科….txt") || name.hasSuffix("聯….txt") || name.hasSuffix("發….txt"), name)
+    }
+}

@@ -55,11 +55,29 @@ public struct TranscriptStore {
             .replacingOccurrences(of: "--+", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
 
-        let title = sanitized.isEmpty ? "Untitled Episode" : sanitized
+        let prefix = date.map { "\($0) - " } ?? ""
+        let suffix = ".txt"
+        let titleBudget = maxFilenameBytes - prefix.utf8.count - suffix.utf8.count
+        let title = truncated(sanitized.isEmpty ? "Untitled Episode" : sanitized, maxBytes: titleBudget)
 
-        if let date {
-            return "\(date) - \(title).txt"
+        return prefix + title + suffix
+    }
+
+    /// APFS caps a file name at 255 UTF-8 bytes. Stay well under it so feed
+    /// titles that pack in guest lists (20VC runs ~250 characters) still fit,
+    /// along with the temporary name used for the atomic write.
+    static let maxFilenameBytes = 200
+
+    private static func truncated(_ title: String, maxBytes: Int) -> String {
+        guard title.utf8.count > maxBytes else { return title }
+
+        let ellipsis = "…"
+        var result = ""
+        for character in title {
+            if result.utf8.count + character.utf8.count + ellipsis.utf8.count > maxBytes { break }
+            result.append(character)
         }
-        return "\(title).txt"
+
+        return result.trimmingCharacters(in: CharacterSet(charactersIn: " -.")) + ellipsis
     }
 }

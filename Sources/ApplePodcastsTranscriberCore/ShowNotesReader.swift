@@ -37,50 +37,103 @@ public struct MTLibraryShowNotesReader: ShowNotesReading {
         guard let database = open(databaseURL) else { return nil }
         defer { sqlite3_close(database) }
 
-        // ZASSETURL stores the percent-encoded file:// URL of the downloaded audio.
+        guard let schema = LibrarySchema.detect(in: database) else { return nil }
+
+        // The library stores the percent-encoded file:// URL of the downloaded audio.
         let fileName = episode.audioFile.url.lastPathComponent
         let encodedFileName = fileName
             .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? fileName
 
-        if let notes = query(database, sql: Self.assetURLQuery, argument: "%\(encodedFileName)") {
+        if let notes = query(database, sql: schema.assetURLQuery, argument: "%/\(encodedFileName)") {
             return notes
         }
 
-        if let notes = query(database, sql: Self.titleQuery, argument: episode.episodeName) {
+        if let notes = query(database, sql: schema.titleQuery, argument: episode.episodeName) {
             return notes
         }
 
         // Feeds often prefix the ID3 title with the show name ("Show: Episode"),
         // so fall back to the longest stored title the episode name ends with.
-        return query(database, sql: Self.titleSuffixQuery, argument: episode.episodeName)
+        return query(database, sql: schema.titleSuffixQuery, argument: episode.episodeName)
     }
 
-    private static let selectClause = """
-    SELECT p.ZTITLE, e.ZTITLE, e.ZITEMDESCRIPTIONWITHOUTHTML, e.ZITEMDESCRIPTION
-    FROM ZMTEPISODE e
-    LEFT JOIN ZMTPODCAST p ON p.Z_PK = e.ZPODCAST
-    """
+    /// Podcasts moved the audio URL and description off `ZMTEPISODE` into
+    /// `ZMTMEDIAENCLOSURE` and `ZMTEPISODEDESCRIPTION` in its late-2026 library
+    /// migration. Both layouts are supported because the migration runs per Mac.
+    struct LibrarySchema {
+        let selectClause: String
+        let assetURLCondition: String
+        let plainDescriptionColumn: String
 
-    private static let assetURLQuery = selectClause + """
+        static let legacy = LibrarySchema(
+            selectClause: """
+            SELECT p.ZTITLE, e.ZTITLE, e.ZITEMDESCRIPTIONWITHOUTHTML, e.ZITEMDESCRIPTION
+            FROM ZMTEPISODE e
+            LEFT JOIN ZMTPODCAST p ON p.Z_PK = e.ZPODCAST
+            """,
+            assetURLCondition: "e.ZASSETURL LIKE ?1",
+            plainDescriptionColumn: "e.ZITEMDESCRIPTIONWITHOUTHTML"
+        )
 
-    WHERE e.ZASSETURL LIKE ?1
-    LIMIT 1
-    """
+        static let mediaEnclosure = LibrarySchema(
+            selectClause: """
+            SELECT p.ZTITLE, e.ZTITLE, d.ZPLAINTEXT, d.ZTEXT
+            FROM ZMTEPISODE e
+            LEFT JOIN ZMTPODCAST p ON p.Z_PK = e.ZPODCAST
+            LEFT JOIN ZMTEPISODEDESCRIPTION d ON d.Z_PK = e.ZDESCRIPTIONOBJECT
+            """,
+            assetURLCondition: """
+            EXISTS (SELECT 1 FROM ZMTMEDIAENCLOSURE m WHERE m.ZEPISODE = e.Z_PK AND m.ZLOCALURL LIKE ?1)
+            """,
+            plainDescriptionColumn: "d.ZPLAINTEXT"
+        )
 
-    private static let titleQuery = selectClause + """
+        static func detect(in database: OpaquePointer) -> LibrarySchema? {
+            let columns = columnNames(of: "ZMTEPISODE", in: database)
+            if columns.contains("ZASSETURL") { return .legacy }
+            if columns.contains("ZCURRENTMEDIAENCLOSURE") { return .mediaEnclosure }
+            return nil
+        }
 
-    WHERE e.ZTITLE = ?1 COLLATE NOCASE
-    ORDER BY (e.ZITEMDESCRIPTIONWITHOUTHTML IS NULL), e.ZPUBDATE DESC
-    LIMIT 1
-    """
+        var assetURLQuery: String {
+            selectClause + "\nWHERE \(assetURLCondition)\nLIMIT 1"
+        }
 
-    /// The length guard keeps very short stored titles from matching by accident.
-    private static let titleSuffixQuery = selectClause + """
+        var titleQuery: String {
+            selectClause + """
 
-    WHERE length(e.ZTITLE) >= 8 AND ?1 LIKE '%' || e.ZTITLE
-    ORDER BY (e.ZITEMDESCRIPTIONWITHOUTHTML IS NULL), length(e.ZTITLE) DESC, e.ZPUBDATE DESC
-    LIMIT 1
-    """
+            WHERE e.ZTITLE = ?1 COLLATE NOCASE
+            ORDER BY (\(plainDescriptionColumn) IS NULL), e.ZPUBDATE DESC
+            LIMIT 1
+            """
+        }
+
+        /// The length guard keeps very short stored titles from matching by accident.
+        var titleSuffixQuery: String {
+            selectClause + """
+
+            WHERE length(e.ZTITLE) >= 8 AND ?1 LIKE '%' || e.ZTITLE
+            ORDER BY (\(plainDescriptionColumn) IS NULL), length(e.ZTITLE) DESC, e.ZPUBDATE DESC
+            LIMIT 1
+            """
+        }
+
+        private static func columnNames(of table: String, in database: OpaquePointer) -> Set<String> {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, "PRAGMA table_info(\(table))", -1, &statement, nil) == SQLITE_OK else {
+                return []
+            }
+            defer { sqlite3_finalize(statement) }
+
+            var names: Set<String> = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                if let name = sqlite3_column_text(statement, 1) {
+                    names.insert(String(cString: name))
+                }
+            }
+            return names
+        }
+    }
 
     /// Opens the store read-only. Podcasts keeps it in WAL mode and may hold a
     /// lock, so fall back to `immutable=1`, which ignores the -wal/-shm sidecars.
