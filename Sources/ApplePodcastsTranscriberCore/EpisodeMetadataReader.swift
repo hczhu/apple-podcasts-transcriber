@@ -161,8 +161,9 @@ public struct SpotlightMetadataReader: SpotlightMetadataReading {
     public func readMetadata(at url: URL) throws -> SpotlightMetadata {
         let process = Process()
         process.executableURL = mdlsURL
+        // Not `-raw`: it separates values with NUL bytes and sorts them by
+        // attribute name, so positional parsing silently swaps fields.
         process.arguments = [
-            "-raw",
             "-name", "kMDItemTitle",
             "-name", "kMDItemContentCreationDate",
             url.path
@@ -184,34 +185,42 @@ public struct SpotlightMetadataReader: SpotlightMetadataReading {
             encoding: .utf8
         ) ?? ""
 
-        let lines = output
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map(String.init)
+        let values = Self.parseAttributes(output)
 
         return SpotlightMetadata(
-            title: metadataValue(at: 0, in: lines),
-            contentCreationDate: metadataDate(at: 1, in: lines)
+            title: values["kMDItemTitle"],
+            contentCreationDate: values["kMDItemContentCreationDate"].flatMap(Self.parseDate)
         )
     }
 
-    private func metadataValue(at index: Int, in lines: [String]) -> String? {
-        guard index < lines.count else {
-            return nil
+    /// Parses `mdls` output lines of the form `kMDItemTitle = "Value"`.
+    /// Missing attributes print `(null)` and are omitted from the result.
+    static func parseAttributes(_ output: String) -> [String: String] {
+        var values: [String: String] = [:]
+
+        for line in output.split(whereSeparator: \.isNewline) {
+            guard let separator = line.range(of: " = ") else { continue }
+
+            let key = line[..<separator.lowerBound].trimmingCharacters(in: .whitespaces)
+            var value = line[separator.upperBound...].trimmingCharacters(in: .whitespaces)
+
+            guard !key.isEmpty, !value.isEmpty, value != "(null)" else { continue }
+
+            // mdls wraps strings in quotes without escaping inner quotes.
+            if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+                value = String(value.dropFirst().dropLast())
+            }
+
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty {
+                values[key] = trimmed
+            }
         }
 
-        let value = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, value != "(null)" else {
-            return nil
-        }
-
-        return value
+        return values
     }
 
-    private func metadataDate(at index: Int, in lines: [String]) -> Date? {
-        guard let rawValue = metadataValue(at: index, in: lines) else {
-            return nil
-        }
-
+    private static func parseDate(_ rawValue: String) -> Date? {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss Z"

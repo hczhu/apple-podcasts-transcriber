@@ -95,3 +95,22 @@ private struct StubSpotlightMetadataReader: SpotlightMetadataReading {
         metadata
     }
 }
+
+final class SpotlightMetadataParsingTests: XCTestCase {
+    func testParsesAttributesRegardlessOfOrder() {
+        let output = """
+        kMDItemContentCreationDate = 2026-12-16 21:55:49 +0000
+        kMDItemTitle               = "SAP CTO on "Enterprise" AI"
+        """
+
+        let values = SpotlightMetadataReader.parseAttributes(output)
+
+        XCTAssertEqual(values["kMDItemTitle"], "SAP CTO on \"Enterprise\" AI")
+        XCTAssertEqual(values["kMDItemContentCreationDate"], "2026-12-16 21:55:49 +0000")
+    }
+
+    func testOmitsNullAttributes() {
+        let values = SpotlightMetadataReader.parseAttributes("kMDItemTitle               = (null)\n")
+        XCTAssertNil(values["kMDItemTitle"])
+    }
+}

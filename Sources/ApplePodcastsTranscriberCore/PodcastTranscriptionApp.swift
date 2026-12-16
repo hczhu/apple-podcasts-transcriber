@@ -84,12 +84,25 @@ public struct PodcastTranscriptionApp {
 
         var episodes: [PodcastEpisode] = []
         episodes.reserveCapacity(files.count)
+        var showNotesByAudioURL: [URL: ShowNotes] = [:]
 
         for (index, audioFile) in files.enumerated() {
             let metadata = try metadataReader.readMetadata(from: audioFile)
-            episodes.append(PodcastEpisode(
+            let metadataEpisode = PodcastEpisode(
                 audioFile: audioFile,
                 episodeName: metadata.episodeName,
+                episodeDate: metadata.episodeDate
+            )
+            let notes = showNotesReader.showNotes(for: metadataEpisode, libraryURL: options.libraryURL)
+            showNotesByAudioURL[audioFile.url] = notes
+
+            episodes.append(PodcastEpisode(
+                audioFile: audioFile,
+                episodeName: EpisodeTitleResolver.title(
+                    metadataTitle: metadata.episodeName,
+                    audioFile: audioFile,
+                    showNotes: notes
+                ),
                 episodeDate: metadata.episodeDate
             ))
 
@@ -164,7 +177,9 @@ public struct PodcastTranscriptionApp {
 
             do {
                 output("Transcribing: \(episode.episodeName)")
-                let prompt = options.useShowNotesPrompt ? showNotesPrompt(for: episode, options: options) : nil
+                let prompt = options.useShowNotesPrompt
+                    ? showNotesPrompt(showNotesByAudioURL[episode.audioFile.url])
+                    : nil
                 let text = try transcriber.transcribe(
                     episode: episode,
                     language: options.language,
@@ -204,8 +219,8 @@ public struct PodcastTranscriptionApp {
 
     /// Builds a Whisper initial prompt from the episode's show notes so that guest
     /// names, company names, and jargon are spelled the way the feed spells them.
-    private func showNotesPrompt(for episode: PodcastEpisode, options: PodcastTranscriptionOptions) -> String? {
-        guard let notes = showNotesReader.showNotes(for: episode, libraryURL: options.libraryURL),
+    private func showNotesPrompt(_ notes: ShowNotes?) -> String? {
+        guard let notes,
               let prompt = TranscriptionPromptBuilder.prompt(from: notes) else {
             output("  No show notes found; transcribing without a prompt.")
             return nil
